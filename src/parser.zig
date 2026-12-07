@@ -14,16 +14,18 @@ pub const Parser = struct {
     reader_container: *ReaderContainer,
     breadcrumbs: std.ArrayList(Breadcrumb) = .empty,
     breadcrumb_depth: usize = 0,
-    uri: []const u8 = undefined,
+    uri: Node.Id = undefined,
 
-    // Snapshottables
+    // {{{ Snapshottable state
+    scope_id: Node.Id = 0,
     node_id: Node.Id = 0,
     node_map: std.AutoHashMapUnmanaged(Node.Id, Node) = .empty,
     tokenizer: Tokenizer = undefined,
     peek_buffer: std.ArrayList(Token) = .empty,
     diagnostics: std.ArrayList(Diagnostic) = .empty,
-    marker: Token = undefined,
-    last_token: Token = undefined,
+    marker: Token = .empty,
+    last_token: Token = .empty,
+    // }}}
 
     pub fn init(
         allocator: Allocator,
@@ -36,11 +38,17 @@ pub const Parser = struct {
     }
 
     fn nextToken(self: *@This()) Error!Token {
-        if (self.peek_buffer.items.len > 0) {
-            return self.peek_buffer.orderedRemove(0);
-        }
+        const next = brk: {
+            if (self.peek_buffer.items.len > 0) {
+                break :brk self.peek_buffer.orderedRemove(0);
+            }
 
-        return try self.tokenizer.next();
+            break :brk try self.tokenizer.next();
+        };
+
+        self.last_token = next;
+
+        return next;
     }
 
     fn peekToken(self: *@This()) Error!Token {
@@ -60,9 +68,11 @@ pub const Parser = struct {
         range: Range,
         comptime fmt: []const u8,
         args: anytype,
-    ) Allocator.Error!void {
+    ) Error!void {
+        const uri = try self.getNodeAsSourceFile(self.uri);
+
         try self.diagnostics.append(self.allocator, .{
-            .uri = self.uri,
+            .uri = uri,
             .message = try std.fmt.allocPrint(self.allocator, fmt, args),
             .severity = severity,
             .range = range,
@@ -92,23 +102,37 @@ pub const Parser = struct {
         self.incBreadcrumbDepth();
         defer self.decBreadcrumbDepth();
 
-        self.uri = entry_uri;
+        const scope = self.pushScope();
+
+        const entry_uri_node = try self.mkNode(.{ .source_file = entry_uri }, .empty);
+
+        self.uri = entry_uri_node.id;
         const entry = try self.reader_container.request(entry_uri);
         errdefer self.reader_container.dispose(entry_uri);
 
         self.tokenizer = Tokenizer.init(self.allocator, &entry.interface);
 
+        const start = try self.peekToken();
+
         const nodes = try self.parseNodes();
         const node_ids = try self.allocator.alloc(Node.Id, nodes.len);
         for (node_ids, nodes) |*node_id, node| node_id.* = node.id;
 
-        return try self.mkNode(.{ .block = .{ .children = node_ids } });
+        const block_node = try self.mkNode(.{ .block = .{ .children = node_ids } }, start);
+
+        return self.popScope(scope, block_node.id);
+    }
+
+    fn mark(self: *@This()) void {
+        self.marker = self.last_token;
     }
 
     fn parseNode(self: *@This()) Error!Node {
         try self.crumble("{s}", .{@src().fn_name});
         self.incBreadcrumbDepth();
         defer self.decBreadcrumbDepth();
+
+        self.mark();
 
         return self.parseOneOf(.{ parseMultiNode, parseSingleNode });
     }
@@ -129,7 +153,7 @@ pub const Parser = struct {
         self.incBreadcrumbDepth();
         defer self.decBreadcrumbDepth();
 
-        if (try self.tryParse(parseInstruction)) |node| return node;
+        // if (try self.tryParse(parseInstruction)) |node| return node;
 
         const tok = try self.peekToken();
         if (tok.tag == .eof) {
@@ -182,37 +206,44 @@ pub const Parser = struct {
 
         if (f(self)) |success| {
             return success;
-        } else |_| {
-            try snapshot.restore(self);
+        } else |err| {
+            try snapshot.restore(self, err);
             return null;
         }
     }
 
-    fn parseInstruction(self: *@This()) Error!Node {
-        try self.crumble("{s}", .{@src().fn_name});
-        self.incBreadcrumbDepth();
-        defer self.decBreadcrumbDepth();
-
-        const tok = try self.peekToken();
-        if (tok.tag == .eof) {
-            try self.reportDiagnostic(.err, tok.range(), "expected instruction, found eof", .{});
-            return Error.UnexpectedEOF;
-        }
-
-        return switch (tok.tag) {
-            .identifier => {
-                _ = try self.nextToken();
-                if (std.mem.eql(u8, tok.lexeme, "a")) {
-                    _ = try self.expectTag(.equal);
-                    const value = try self.parseNode();
-                    return try self.mkNode(.{ .instruction = .{
-                        .lda_immediate = .{ .value = value.type.expr_u8 },
-                    } });
-                } else return Error.UnexpectedToken;
-            },
-            else => Error.UnexpectedToken,
-        };
-    }
+    // fn parseInstruction(self: *@This()) Error!Node {
+    //     try self.crumble("{s}", .{@src().fn_name});
+    //     self.incBreadcrumbDepth();
+    //     defer self.decBreadcrumbDepth();
+    //
+    //     const tok = try self.peekToken();
+    //     if (tok.tag == .eof) {
+    //         try self.reportDiagnostic(.err, tok.range(), "expected instruction, found eof", .{});
+    //         return Error.UnexpectedEOF;
+    //     }
+    //
+    //     return switch (tok.tag) {
+    //         .identifier => {
+    //             _ = try self.nextToken();
+    //             if (std.mem.eql(u8, tok.lexeme, "a")) {
+    //                 _ = try self.expectTag(.equal);
+    //                 const value = try self.parseNode();
+    //                 return try self.mkNode(.{ .instruction = .{
+    //                     .lda_immediate = .{ .value = value.type.expr_u8 },
+    //                 } });
+    //             } else if (std.mem.eql(u8, tok.lexeme, "pc")) {
+    //                 _ = try self.expectTag(.equal);
+    //                 const value = try self.parseNode();
+    //                 _ = value;
+    //                 return try self.mkNode(.{ .instruction = .{
+    //                     .jmp_absolute = .{ .addr = .{ .literal = 0 } },
+    //                 } });
+    //             } else return Error.UnexpectedToken;
+    //         },
+    //         else => Error.UnexpectedToken,
+    //     };
+    // }
 
     fn parseIdentifierNode(self: *@This()) Error!Node {
         try self.crumble("{s}", .{@src().fn_name});
@@ -220,12 +251,15 @@ pub const Parser = struct {
         defer self.decBreadcrumbDepth();
 
         const identifier = try self.expectIdentifier();
+        const start = identifier;
 
         if (std.mem.eql(u8, identifier.lexeme, "bin")) {
             return self.parseBinaryDeclarationNode();
+        } else if (std.mem.eql(u8, identifier.lexeme, "emit")) {
+            return self.parseEmitNode();
         }
 
-        return self.mkNode(.{ .identifier = identifier.lexeme });
+        return self.mkNode(.{ .identifier = identifier.lexeme }, start);
     }
 
     fn parseNumberNode(self: *@This()) Error!Node {
@@ -234,10 +268,11 @@ pub const Parser = struct {
         defer self.decBreadcrumbDepth();
 
         const number = try self.expectNumber();
+        const start = number.tok;
 
         return switch (number.size()) {
-            1 => self.mkNode(.{ .expr_u8 = .{ .literal = @intCast(number.value) } }),
-            2 => self.mkNode(.{ .expr_u16 = .{ .literal = @intCast(number.value) } }),
+            1 => self.mkNode(.{ .expr_u8 = .{ .literal = @intCast(number.value) } }, start),
+            2 => self.mkNode(.{ .expr_u16 = .{ .literal = @intCast(number.value) } }, start),
             else => {
                 std.log.err("Invalid number size; Expected 1 or 2 bytes, found: {} in number {}", .{ number.size(), number.value });
                 return Error.InvalidNumber;
@@ -251,12 +286,14 @@ pub const Parser = struct {
         defer self.decBreadcrumbDepth();
 
         const string = try self.expectString();
-        return self.mkNode(.{ .string = string });
+        const start = string.tok;
+        return self.mkNode(.{ .string = string.string }, start);
     }
 
     fn parseBinaryDeclarationNode(self: *@This()) Error!Node {
         try self.crumble("{s}", .{@src().fn_name});
 
+        const start = self.last_token;
         const tok = try self.nextToken();
 
         const target: Node.BinaryDecl.Target = switch (tok.tag) {
@@ -270,7 +307,22 @@ pub const Parser = struct {
         const inner = try self.parseNode();
         self.decBreadcrumbDepth();
 
-        return self.mkNode(.{ .binary_decl = .{ .target = target, .base_address = base_addr.id, .node = inner.id } });
+        return self.mkNode(.{ .binary_decl = .{
+            .target = target,
+            .base_address = base_addr.id,
+            .node = inner.id,
+        } }, start);
+    }
+
+    fn parseEmitNode(self: *@This()) Error!Node {
+        try self.crumble("{s}", .{@src().fn_name});
+        self.incBreadcrumbDepth();
+        defer self.decBreadcrumbDepth();
+
+        const start = self.last_token;
+        const inner = try self.parseNode();
+
+        return self.mkNode(.{ .emit = .{ .node = inner.id } }, start);
     }
 
     fn parseBinaryOperationNode(self: *@This()) Error!Node {
@@ -287,6 +339,7 @@ pub const Parser = struct {
         defer self.decBreadcrumbDepth();
 
         var lhs = try self.parseSingleNode();
+        const start = lhs.start;
 
         while (try self.tryParse(expectBinaryOp)) |op| {
             const bin_op, const binding = BinaryOpBinding.get(op) catch |err| {
@@ -303,7 +356,7 @@ pub const Parser = struct {
                 .op = bin_op,
                 .lhs = lhs.id,
                 .rhs = rhs.id,
-            } });
+            } }, start);
         }
 
         return lhs;
@@ -314,7 +367,9 @@ pub const Parser = struct {
         self.incBreadcrumbDepth();
         defer self.decBreadcrumbDepth();
 
-        _ = try self.expectTag(.open_brace);
+        const start = try self.expectTag(.open_brace);
+
+        const scope = self.pushScope();
 
         const children = try self.parseNodes();
         const children_ids = try self.allocator.alloc(Node.Id, children.len);
@@ -322,7 +377,9 @@ pub const Parser = struct {
 
         _ = try self.expectTag(.close_brace);
 
-        return self.mkNode(.{ .block = .{ .children = children_ids } });
+        const block_node = try self.mkNode(.{ .block = .{ .children = children_ids } }, start);
+
+        return self.popScope(scope, block_node.id);
     }
 
     fn parseNodes(self: *@This()) Error![]Node {
@@ -371,11 +428,19 @@ pub const Parser = struct {
         return .{ .tok = tok, .base = base, .value = value };
     }
 
-    fn expectString(self: *@This()) Error![]const u8 {
+    const String = struct {
+        tok: Token,
+        string: []const u8,
+    };
+
+    fn expectString(self: *@This()) Error!String {
         try self.crumble("{s}", .{@src().fn_name});
 
-        const string = try self.expectTag(.string);
-        return stringTokenValue(string);
+        const tok = try self.expectTag(.string);
+        return .{
+            .tok = tok,
+            .string = stringTokenValue(tok),
+        };
     }
 
     fn expectBinaryOp(self: *@This()) Error!Token {
@@ -384,7 +449,7 @@ pub const Parser = struct {
         const tok = try self.nextToken();
 
         return switch (tok.tag) {
-            .equal => tok,
+            .equal, .dot => tok,
             else => {
                 try self.reportDiagnostic(.err, tok.range(), "expected binary operator, found: {t}", .{tok.tag});
                 return Error.UnexpectedToken;
@@ -408,26 +473,67 @@ pub const Parser = struct {
         }
     };
 
-    fn mkNode(self: *@This(), node_type: Node.Type) Error!Node {
-        try self.crumble("{s} ({t})", .{ @src().fn_name, node_type });
+    fn pushScope(self: *@This()) Node.Id {
+        const prev_scope_id = self.scope_id;
+        const new_scope_id = self.genNodeId();
+        self.scope_id = new_scope_id;
+        return prev_scope_id;
+    }
 
+    fn popScope(self: *@This(), prev_scope_id: Node.Id, inner_id: Node.Id) Error!Node {
+        const new_scope_id = self.scope_id;
+        self.scope_id = prev_scope_id;
+        return self.mkScopeNode(new_scope_id, inner_id);
+    }
+
+    fn genNodeId(self: *@This()) Node.Id {
+        const id = self.node_id;
+        self.node_id += 1;
+        return id;
+    }
+
+    fn mkNodeWithId(
+        self: *@This(),
+        id: Node.Id,
+        node_type: Node.Type,
+        start: Token,
+    ) Error!Node {
         const node = Node{
             .uri = self.uri,
-            .id = self.node_id,
+            .scope = self.scope_id,
+            .id = id,
             .type = node_type,
-            .start = self.marker,
+            .start = start,
             .end = self.last_token,
         };
 
-        self.node_id += 1;
+        try self.crumble("{s} ({f}) [{f}]", .{ @src().fn_name, node_type, node.range() });
 
         try self.node_map.put(self.allocator, node.id, node);
 
         return node;
     }
 
+    fn mkNode(self: *@This(), node_type: Node.Type, start: Token) Error!Node {
+        const id = self.genNodeId();
+        return self.mkNodeWithId(id, node_type, start);
+    }
+
     fn mkStringNode(self: *@This(), tok: Token) Error!Node {
-        return self.mkNode(.{ .string = stringTokenValue(tok) });
+        return self.mkNode(.{ .string = stringTokenValue(tok) }, tok);
+    }
+
+    fn mkScopeNode(self: *@This(), own_id: Node.Id, inner: Node.Id) Error!Node {
+        const labels = try self.allocator.create(std.StringArrayHashMapUnmanaged(void));
+        labels.* = .empty;
+        const map = try self.allocator.create(std.StringHashMapUnmanaged(Node.Scope.Binding));
+        map.* = .empty;
+        const start = self.node_map.get(inner).?.start;
+        return self.mkNodeWithId(own_id, .{ .scope = .{
+            .labels = labels,
+            .map = map,
+            .inner = inner,
+        } }, start);
     }
 
     pub fn mkSnapshot(self: *Parser) !Snapshot {
@@ -435,7 +541,17 @@ pub const Parser = struct {
         return .init(self.allocator, self);
     }
 
+    fn getNodeAsSourceFile(self: *Parser, id: Node.Id) ![]const u8 {
+        const node = self.node_map.get(id) orelse return Error.NodeNotFound;
+
+        return switch (node.type) {
+            .source_file => |s| s,
+            else => Error.InvalidSourceFileNode,
+        };
+    }
+
     pub const Snapshot = struct {
+        scope_id: Node.Id,
         node_id: Node.Id,
         reader_offset: u64,
         tokenizer_marker: Location,
@@ -446,9 +562,11 @@ pub const Parser = struct {
         last_token: Token,
 
         pub fn init(allocator: Allocator, target: *Parser) !@This() {
-            const file_reader = try target.reader_container.request(target.uri);
+            const uri = target.node_map.get(target.uri).?.type.source_file;
+            const file_reader = try target.reader_container.request(uri);
 
             return .{
+                .scope_id = target.scope_id,
                 .node_id = target.node_id,
                 .reader_offset = file_reader.logicalPos(),
                 .tokenizer_marker = target.tokenizer.reader.marker,
@@ -460,9 +578,19 @@ pub const Parser = struct {
             };
         }
 
-        pub fn restore(self: @This(), target: *Parser) !void {
-            try target.crumble("restore snapshot", .{});
+        pub fn restore(self: @This(), target: *Parser, err: anyerror) !void {
+            try target.crumble("restore snapshot (err: {})", .{err});
+            if (target.diagnostics.items.len > self.diagnostics_len) {
+                try target.crumble("discarded diagnostics:", .{});
+                target.incBreadcrumbDepth();
+                defer target.decBreadcrumbDepth();
 
+                for (target.diagnostics.items[self.diagnostics_len..]) |d| {
+                    try target.crumble("{f}", .{d});
+                }
+            }
+
+            target.scope_id = self.scope_id;
             if (target.node_id > self.node_id) {
                 for (self.node_id + 1..target.node_id) |node_id| {
                     _ = target.node_map.remove(node_id);
@@ -472,7 +600,8 @@ pub const Parser = struct {
             target.diagnostics.shrinkRetainingCapacity(self.diagnostics_len);
             target.peek_buffer.clearRetainingCapacity();
             for (self.peek_buffer) |peek| target.peek_buffer.appendAssumeCapacity(peek);
-            const file_reader = try target.reader_container.request(target.uri);
+            const uri = try target.getNodeAsSourceFile(target.uri);
+            const file_reader = try target.reader_container.request(uri);
             try file_reader.seekTo(self.reader_offset);
             target.tokenizer.reader.marker = self.tokenizer_marker;
             target.tokenizer.reader.cursor = self.tokenizer_cursor;
@@ -553,6 +682,7 @@ pub const Parser = struct {
                 .minus => .subtract,
                 .star => .multiply,
                 .forward_slash => .divide,
+                .dot => .member_access,
                 else => return Error.InvalidBinaryOperator,
             };
 
@@ -568,5 +698,7 @@ pub const Parser = struct {
         ExpectedMore,
         InvalidNumber,
         InvalidBinaryOperator,
+        NodeNotFound,
+        InvalidSourceFileNode,
     } || Allocator.Error || Tokenizer.Error || std.fmt.ParseIntError || ReaderContainer.Error || std.Io.File.SeekError;
 };

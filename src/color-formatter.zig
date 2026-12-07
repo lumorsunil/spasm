@@ -69,13 +69,15 @@ pub fn ColorFormatter(comptime T: type) type {
 
         pub fn format(
             self: @This(),
-            _: *std.Io.Writer,
+            writer: *std.Io.Writer,
         ) std.Io.Writer.Error!void {
             if (comptime std.meta.hasMethod(T, "formatTerminal")) {
                 self.data.formatTerminal(self.terminal) catch |err| switch (err) {
                     std.Io.Writer.Error.WriteFailed => return std.Io.Writer.Error.WriteFailed,
                     std.Io.Terminal.SetColorError.Unexpected, std.Io.Terminal.SetColorError.Canceled => return std.Io.Writer.Error.WriteFailed,
                 };
+            } else if (comptime std.meta.hasMethod(T, "format")) {
+                try self.data.format(writer);
             } else {
                 @compileError("missing formatTerminal method on type " ++ @typeName(T));
             }

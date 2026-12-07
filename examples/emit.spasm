@@ -1,0 +1,11 @@
+; emit
+
+main = {
+    a = 5
+}
+
+program = {
+    emit main
+}
+
+bin "test.bin" 0 program

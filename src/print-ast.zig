@@ -79,7 +79,8 @@ pub fn printAST(ctx: PrintAST) Error!void {
 }
 
 fn printNode(ctx: PrintAST) Error!void {
-    try ctx.writer.print("id({}):", .{ctx.node.id});
+    // try ctx.writer.print("id({})[{f}]:", .{ ctx.node.id, ctx.node.range() });
+    // try ctx.writer.print("id({}):", .{ctx.node.id});
 
     if (std.mem.containsAtLeast(Node.Id, ctx.nodes_printed.items, 1, &.{ctx.node.id})) {
         try ctx.printColored("cyclic nodes detected: {}", .{ctx.node.id}, .red);
@@ -90,6 +91,7 @@ fn printNode(ctx: PrintAST) Error!void {
     defer _ = ctx.nodes_printed.pop();
 
     try switch (ctx.node.type) {
+        .scope => |scope| printNodeScope(ctx, scope),
         .block => |block| printNodeBlock(ctx, block),
         .binary_decl => |binary| printNodeBinary(ctx, binary),
         .binary_operation => |binary_op| printNodeBinaryOp(ctx, binary_op),
@@ -98,10 +100,17 @@ fn printNode(ctx: PrintAST) Error!void {
         .identifier => |ident| printNodeIdentifier(ctx, ident),
         .string => |string| printNodeString(ctx, string),
         .instruction => |instr| printNodeInstruction(ctx, instr),
+        .emit => |emit| printNodeEmit(ctx, emit),
         else => {
             try ctx.writer.print("<unsupported node type \"{t}\">", .{ctx.node.type});
         },
     };
+}
+
+fn printNodeScope(ctx: PrintAST, scope: Node.Scope) Error!void {
+    try ctx.printColored("scope(", .{}, rainbow(ctx.depth));
+    try printNode(ctx.forNodeId(scope.inner));
+    try ctx.printColored(")", .{}, rainbow(ctx.depth));
 }
 
 fn printNodeBlock(ctx: PrintAST, block: Node.Block) Error!void {
@@ -166,7 +175,27 @@ fn printNodeInstruction(ctx: PrintAST, instr: Node.Instruction) Error!void {
             try ctx.writer.writeAll(" = ");
             try printNodeExprU8(ctx, s.value);
         },
+        .lda_label => |s| {
+            try ctx.printColored("a", .{}, colors.keyword);
+            try ctx.writer.writeAll(" = ");
+            try printNode(ctx.forNodeId(s.label));
+        },
+        // .lda_literal_addr => |s| {
+        //     try ctx.printColored("a", .{}, colors.keyword);
+        //     try ctx.writer.writeAll(" = ");
+        //     try printNodeExprU8(ctx, s.value);
+        // },
+        .jmp_absolute => |s| {
+            try ctx.printColored("pc", .{}, colors.keyword);
+            try ctx.writer.writeAll(" = ");
+            try printNodeExprU16(ctx, s.addr);
+        },
     }
+}
+
+fn printNodeEmit(ctx: PrintAST, emit: Node.Emit) Error!void {
+    try ctx.printColored("emit ", .{}, colors.keyword);
+    try printNode(ctx.forNodeId(emit.node));
 }
 
 pub const Error = error{} || std.Io.Writer.Error || Allocator.Error || std.Io.Terminal.SetColorError;

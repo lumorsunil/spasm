@@ -30,7 +30,14 @@ pub const Diagnostic = struct {
             self: @This(),
             terminal: fmt.Terminal,
         ) !void {
-            try terminal.printColored("{t}", .{self}, self.color());
+            try terminal.printColored("{f}", .{self}, self.color());
+        }
+
+        pub fn format(
+            self: @This(),
+            writer: *std.Io.Writer,
+        ) std.Io.Writer.Error!void {
+            try writer.print("{t}", .{self});
         }
     };
 

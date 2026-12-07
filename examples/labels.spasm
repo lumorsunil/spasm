@@ -1,0 +1,34 @@
+; labels
+
+main = {
+    a = 12
+; infinite:
+    pc = program.asdf
+    a = program.temp
+    ...
+}
+
+program = { ; rel_addr = 0
+    emit main ; rel_addr = 0
+; other:
+    temp: u8 = 3
+    a = 3 ; rel_addr = sizeOf(main)
+    emit asdf ; rel_addr = sizeOf(main) + sizeOf(a = 3)
+
+    asdf = {
+        a = 5
+    }
+}
+
+program2 = {
+    a = 3
+    emit asdf
+    emit main
+
+    asdf = {
+        a = 5
+    }
+}
+
+bin "test.bin" 0 program
+bin "test2.bin" 0xD000 program2

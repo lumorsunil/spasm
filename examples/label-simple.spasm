@@ -1,0 +1,69 @@
+main = {
+    a = temp     ; size = 2 or 3 (max 3)
+    a = temp2     ; size = 2 or 3 (max 3)
+    a = temp     ; size = 2 or 3 (max 3)
+    a = temp2     ; size = 2 or 3 (max 3)
+    temp = 3 ; addr = 8-12
+    temp2 = 3 ; addr = 9-13
+}
+
+program1variables = {
+    temp = 0
+}
+
+program = {
+    emit main
+    a = program1variables.temp
+    emit program1variables
+    emit subroutine_a
+    call subroutine_a
+    call subroutine_a.sub_subroutine_a
+}
+
+program2variables = {
+    temp = 0
+}
+
+subroute_b = {
+    a = program1variables.temp
+    if (z == 1) pc = +
+    ; program1variables.temp != 0
+    return
++:  ; program1variables.temp == 0 
+    return
+after_if:
+    ...
+    return
+
+    emit after_if
+    after_if = {
+        ...
+        return
+    }
+}
+
+subroutine_a = {
+    a = 4
+    a += 2
+    call sub_subroutine_a
+    return
+
+    emit sub_subroutine_a
+
+    sub_subroutine_a = {
+        x = 3
+        return
+    }
+}
+
+program2 = {
+    emit main
+    emit program2variables
+    a = program1variables.temp
+}
+
+; TODO: fix bindings for virtuals (probably emit all virtuals first?)
+; TODO: ban multiple binary file outputs
+; bin virtual 0xF000 program2variables
+bin "test.bin" 0 program
+bin "test2.bin" 0x1000 program2

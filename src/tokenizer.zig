@@ -368,6 +368,7 @@ pub const Tokenizer = struct {
             '[' => self.mkToken(.open_bracket),
             ']' => self.mkToken(.close_bracket),
             ';' => self.mkToken(.semicolon),
+            '.' => self.mkToken(.dot),
             else => Error.UnknownToken,
         };
     }
@@ -451,11 +452,15 @@ pub const Tokenizer = struct {
         const mode = NumberMode.fromSelector(second) orelse return try self.mkToken(.number);
 
         _ = try self.reader.consume(1);
-        const third = try self.reader.peekChar() orelse {
-            return Error.UnterminatedNumber;
+        const third = try self.reader.peekChar() orelse return switch (mode) {
+            .decimal => try self.mkToken(.number),
+            else => Error.UnterminatedNumber,
+        };
+        if (!mode.isDigit(third)) return switch (mode) {
+            .decimal => try self.mkToken(.number),
+            else => Error.UnterminatedNumber,
         };
         _ = try self.reader.consume(1);
-        if (!mode.isDigit(third)) return Error.UnterminatedNumber;
 
         try self.reader.takeWhileCtx(mode, NumberMode.isDigit);
 
@@ -492,6 +497,13 @@ pub const Location = struct {
     pub fn init(index: usize, line: usize, column: usize) @This() {
         return .{ .index = index, .line = line, .column = column };
     }
+
+    pub fn format(
+        self: @This(),
+        writer: *std.Io.Writer,
+    ) std.Io.Writer.Error!void {
+        try writer.print("{},{}({})", .{ self.line, self.column, self.index });
+    }
 };
 
 pub const Range = struct {
@@ -501,6 +513,13 @@ pub const Range = struct {
     pub fn init(start: Location, end: Location) @This() {
         return .{ .start = start, .end = end };
     }
+
+    pub fn format(
+        self: @This(),
+        writer: *std.Io.Writer,
+    ) std.Io.Writer.Error!void {
+        try writer.print("{f}-{f}", .{ self.start, self.end });
+    }
 };
 
 pub const Token = struct {
@@ -508,6 +527,13 @@ pub const Token = struct {
     lexeme: []const u8,
     start: Location,
     end: Location,
+
+    pub const empty: @This() = .{
+        .tag = undefined,
+        .lexeme = "",
+        .start = .init(0, 1, 1),
+        .end = .init(0, 1, 1),
+    };
 
     pub fn range(self: @This()) Range {
         return .init(self.start, self.end);
@@ -626,7 +652,7 @@ fn testNumber(
 }
 
 test "number" {
-    const source = "0 3 6 0x5 0x1AFE 0b101 0o777";
+    const source = "0 3 6 0x5 0x1AFE 0b101 0o777 9999 99 53";
     var reader = std.Io.Reader.fixed(source);
     var tokenizer: Tokenizer = .init(std.testing.allocator, &reader);
     defer tokenizer.deinit();
@@ -638,6 +664,9 @@ test "number" {
     try testNumber(&tokenizer, "0x1AFE", .init(10, 1, 11), .init(16, 1, 17));
     try testNumber(&tokenizer, "0b101", .init(17, 1, 18), .init(22, 1, 23));
     try testNumber(&tokenizer, "0o777", .init(23, 1, 24), .init(28, 1, 29));
+    try testNumber(&tokenizer, "9999", .init(29, 1, 30), .init(33, 1, 34));
+    try testNumber(&tokenizer, "99", .init(34, 1, 35), .init(36, 1, 37));
+    try testNumber(&tokenizer, "53", .init(37, 1, 38), .init(39, 1, 40));
 
     const eof = try tokenizer.next();
     try std.testing.expectEqual(.eof, eof.tag);

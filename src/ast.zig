@@ -4,7 +4,8 @@ const Token = @import("tokenizer.zig").Token;
 const Range = @import("tokenizer.zig").Range;
 
 pub const Node = struct {
-    uri: []const u8,
+    uri: Id,
+    scope: Id,
     id: Id,
     type: Type,
     start: Token,
@@ -12,6 +13,10 @@ pub const Node = struct {
 
     pub fn range(self: @This()) Range {
         return .init(self.start.start, self.end.end);
+    }
+
+    pub fn isRoot(self: @This()) bool {
+        return self.id == self.scope;
     }
 
     pub const Id = usize;
@@ -28,6 +33,26 @@ pub const Node = struct {
         identifier: Identifier,
         label: []const u8,
         declaration: Declaration,
+        source_file: []const u8,
+        scope: Scope,
+
+        pub fn format(
+            self: @This(),
+            writer: *std.Io.Writer,
+        ) std.Io.Writer.Error!void {
+            try writer.print("{t}:", .{self});
+            try switch (self) {
+                .string => |s| writer.print("\"{s}\"", .{s}),
+                .identifier, .label, .source_file => |s| writer.writeAll(s),
+                inline else => |s| {
+                    if (comptime std.meta.hasMethod(@TypeOf(s), "format")) {
+                        try writer.print("{f}", .{s});
+                    } else {
+                        try writer.print("{any}", .{s});
+                    }
+                },
+            };
+        }
     };
 
     pub const Instruction = union(enum) {
@@ -35,6 +60,23 @@ pub const Node = struct {
             value: ExprU8,
             pub const mnemonic = "lda";
             pub const opcode = 0xA9;
+        },
+        lda_label: struct {
+            label: Node.Id,
+            pub const mnemonic = "lda";
+            pub const zero_opcode = 0xA5;
+            pub const absolute_opcode = 0xAD;
+        },
+        // lda_literal_addr: struct {
+        //     addr: u16,
+        //     pub const mnemonic = "lda";
+        //     pub const zero_opcode = 0xA5;
+        //     pub const absolute_opcode = 0xAD;
+        // },
+        jmp_absolute: struct {
+            addr: ExprU16,
+            pub const mnemonic = "jmp";
+            pub const opcode = 0x4C;
         },
     };
 
@@ -51,6 +93,7 @@ pub const Node = struct {
 
     pub const ExprU16 = union(enum) {
         literal: u16,
+        // lazy: Id,
 
         pub fn evaluate(self: @This(), ctx: *CompilationContext) !u16 {
             _ = ctx;
@@ -92,6 +135,7 @@ pub const Node = struct {
             subtract,
             multiply,
             divide,
+            member_access,
 
             pub fn format(
                 self: @This(),
@@ -103,6 +147,7 @@ pub const Node = struct {
                     .subtract => "-",
                     .multiply => "*",
                     .divide => "/",
+                    .member_access => ".",
                 };
 
                 try writer.writeAll(s);
@@ -114,5 +159,16 @@ pub const Node = struct {
         identifier: []const u8,
         type_expr: Id,
         initializer: Id,
+    };
+
+    pub const Scope = struct {
+        labels: *std.StringArrayHashMapUnmanaged(void),
+        map: *std.StringHashMapUnmanaged(Binding),
+        inner: Id,
+
+        pub const Binding = struct {
+            lhs: Id,
+            rhs: Id,
+        };
     };
 };

@@ -1,0 +1,40 @@
+MOS6502 = {
+    * = u16
+
+    is_zero_page = (p: *any) => p < 0x100
+    zero_or_abs(p: *any, _zero: any, _abs: any) =>
+        if (is_zero_page(p)) _zero else _abs
+
+    A = {}
+    X = {}
+    Y = {}
+
+    a: A
+    x: X
+    y: Y
+
+    ; lda #5
+    ; a = 5
+    operator = (_a: A, _b: u8) => {
+        emit 0xA9
+        emit _b
+    }
+
+    ; lda $00
+    ; lda $D000
+    ; a = temp
+    operator = (_a: A, _b: *u8) => {
+        emit zero_or_abs(_b, 0xA5, 0xAD)
+        emit zero_or_abs(_b, _b as u8, _b)
+    }
+}
+
+; user-code.spasm
+
+use import "std.MOS6502"
+
+my_macro = (x: *u8, y: *u8) => {
+    a = 0
+    x.* = a
+    y.* = a
+}

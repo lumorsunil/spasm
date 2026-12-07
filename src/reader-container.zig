@@ -1,5 +1,6 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const Range = @import("tokenizer.zig").Range;
 
 pub const ReaderContainer = struct {
     io: std.Io,
@@ -26,5 +27,26 @@ pub const ReaderContainer = struct {
         entry.value.file.close(self.io);
     }
 
-    pub const Error = error{} || std.Io.File.OpenError || Allocator.Error;
+    pub fn slice(
+        self: *@This(),
+        uri: []const u8,
+        start: usize,
+        end: usize,
+    ) Error![]const u8 {
+        const reader = try self.request(uri);
+        defer self.dispose(uri);
+
+        try reader.seekTo(start);
+        return reader.interface.take(end - start);
+    }
+
+    pub fn sliceRange(
+        self: *@This(),
+        uri: []const u8,
+        range: Range,
+    ) Error![]const u8 {
+        return self.slice(uri, range.start.index, range.end.index);
+    }
+
+    pub const Error = error{} || std.Io.File.OpenError || std.Io.File.SeekError || std.Io.Reader.Error || Allocator.Error;
 };
