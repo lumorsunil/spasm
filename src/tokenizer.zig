@@ -381,11 +381,11 @@ pub const Tokenizer = struct {
     }
 
     fn isStartOfIdentifier(c: u8) bool {
-        return std.ascii.isAlphabetic(c);
+        return std.ascii.isAlphabetic(c) or c == '_';
     }
 
     fn isIdentifierTail(c: u8) bool {
-        return std.ascii.isAlphanumeric(c);
+        return std.ascii.isAlphanumeric(c) or c == '_';
     }
 
     fn tryString(self: *@This(), first: u8) Error!?Token {
@@ -585,12 +585,12 @@ test "empty with whitespace" {
 }
 
 test "identifier" {
-    const source = "hello";
+    const source = "hello hello_hello";
     var reader = std.Io.Reader.fixed(source);
     var tokenizer: Tokenizer = .init(std.testing.allocator, &reader);
     defer tokenizer.deinit();
 
-    const tok = try tokenizer.next();
+    var tok = try tokenizer.next();
 
     try std.testing.expectEqualStrings("hello", tok.lexeme);
     try std.testing.expectEqual(.identifier, tok.tag);
@@ -603,6 +603,21 @@ test "identifier" {
         .index = 5,
         .line = 1,
         .column = 6,
+    }, tok.end);
+
+    tok = try tokenizer.next();
+
+    try std.testing.expectEqualStrings("hello_hello", tok.lexeme);
+    try std.testing.expectEqual(.identifier, tok.tag);
+    try std.testing.expectEqualDeep(Location{
+        .index = 6,
+        .line = 1,
+        .column = 7,
+    }, tok.start);
+    try std.testing.expectEqualDeep(Location{
+        .index = 17,
+        .line = 1,
+        .column = 18,
     }, tok.end);
 }
 

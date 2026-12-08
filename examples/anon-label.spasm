@@ -1,0 +1,19 @@
+bin "test.bin" 0 {
+    a = 3
+    ; if (z == 1) pc = _a
+    pc = +
+
+    emit subroutine
+    subroutine = {
+        +:
+    }
+
+    a = 2
++:
+    a = 1
+    ; if (z == 1) pc = _b
+    pc = +
+    a = 2
++:
+    a = 1
+}

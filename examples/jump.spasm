@@ -1,0 +1,34 @@
+main = {
+    a = 5 ; lda #5
+    a += 3 ; adc #3
+    pc = subroutine
+after_subroutine:
+    a = 9 ; lda #9
+    temp = 3 ; $03
+after_after_subroutine:
+    a = 3 ; lda #3
+
+    emit init_graphics = {
+        screen_bg = 0
+        return
+    }
+}
+
+subroutines = {
+    emit subroutine
+    emit main.init_graphics
+}
+
+program = {
+    emit main
+    emit subroutines
+    call main.init_graphics
+    pc = main.after_subroutine ; jmp $0005
+}
+
+subroutine = {
+    a = 7
+    ; pc = main.after_subroutine
+}
+
+bin "test.bin" 0 program

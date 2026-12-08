@@ -31,7 +31,9 @@ pub const Node = struct {
         binary_operation: BinaryOperation,
         string: []const u8,
         identifier: Identifier,
-        label: []const u8,
+        label: Label,
+        plus: Plus,
+        plus_label: PlusLabel,
         declaration: Declaration,
         source_file: []const u8,
         scope: Scope,
@@ -43,7 +45,7 @@ pub const Node = struct {
             try writer.print("{t}:", .{self});
             try switch (self) {
                 .string => |s| writer.print("\"{s}\"", .{s}),
-                .identifier, .label, .source_file => |s| writer.writeAll(s),
+                .identifier, .source_file => |s| writer.writeAll(s),
                 inline else => |s| {
                     if (comptime std.meta.hasMethod(@TypeOf(s), "format")) {
                         try writer.print("{f}", .{s});
@@ -73,8 +75,13 @@ pub const Node = struct {
         //     pub const zero_opcode = 0xA5;
         //     pub const absolute_opcode = 0xAD;
         // },
-        jmp_absolute: struct {
+        jmp_literal: struct {
             addr: ExprU16,
+            pub const mnemonic = "jmp";
+            pub const opcode = 0x4C;
+        },
+        jmp_label: struct {
+            label: Node.Id,
             pub const mnemonic = "jmp";
             pub const opcode = 0x4C;
         },
@@ -93,7 +100,6 @@ pub const Node = struct {
 
     pub const ExprU16 = union(enum) {
         literal: u16,
-        // lazy: Id,
 
         pub fn evaluate(self: @This(), ctx: *CompilationContext) !u16 {
             _ = ctx;
@@ -104,6 +110,14 @@ pub const Node = struct {
     };
 
     pub const Identifier = []const u8;
+
+    pub const Label = struct {
+        identifier: Id,
+    };
+
+    pub const Plus = void;
+
+    pub const PlusLabel = Id;
 
     pub const Emit = struct {
         node: Id,

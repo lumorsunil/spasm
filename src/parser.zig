@@ -153,8 +153,6 @@ pub const Parser = struct {
         self.incBreadcrumbDepth();
         defer self.decBreadcrumbDepth();
 
-        // if (try self.tryParse(parseInstruction)) |node| return node;
-
         const tok = try self.peekToken();
         if (tok.tag == .eof) {
             try self.reportDiagnostic(.err, tok.range(), "expected expression, found eof", .{});
@@ -166,6 +164,7 @@ pub const Parser = struct {
             .number => try self.parseNumberNode(),
             .string => try self.parseStringNode(),
             .open_brace => try self.parseBlockNode(),
+            .plus => try self.parsePlusNode(),
             else => {
                 try self.reportDiagnostic(.err, tok.range(), "expected expression, found: {t}", .{tok.tag});
                 return Error.UnexpectedToken;
@@ -259,7 +258,13 @@ pub const Parser = struct {
             return self.parseEmitNode();
         }
 
-        return self.mkNode(.{ .identifier = identifier.lexeme }, start);
+        const identifier_node = try self.mkNode(.{ .identifier = identifier.lexeme }, start);
+
+        const next_tok = try self.peekToken();
+        if (next_tok.tag != .colon) return identifier_node;
+        _ = try self.nextToken();
+
+        return self.mkNode(.{ .label = .{ .identifier = identifier_node.id } }, start);
     }
 
     fn parseNumberNode(self: *@This()) Error!Node {
@@ -380,6 +385,14 @@ pub const Parser = struct {
         const block_node = try self.mkNode(.{ .block = .{ .children = children_ids } }, start);
 
         return self.popScope(scope, block_node.id);
+    }
+
+    fn parsePlusNode(self: *@This()) Error!Node {
+        const start = try self.expectTag(.plus);
+        const plus_node = try self.mkNode(.plus, start);
+        if ((try self.peekToken()).tag != .colon) return plus_node;
+        _ = try self.nextToken();
+        return self.mkNode(.{ .plus_label = plus_node.id }, start);
     }
 
     fn parseNodes(self: *@This()) Error![]Node {

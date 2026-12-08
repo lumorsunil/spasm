@@ -153,7 +153,7 @@ pub const CompilationContext = struct {
 
         pub fn findLabel(self: *@This(), label_node_id: usize) ?*OutputNode {
             for (self.nodes.items) |*output_node| {
-                if (output_node.* == .label and output_node.label.node_id == label_node_id) {
+                if (output_node.* == .label and output_node.label.type == .node_id and output_node.label.type.node_id == label_node_id) {
                     return output_node;
                 }
             } else return null;
@@ -197,6 +197,7 @@ pub const CompilationContext = struct {
             implicit: Implicit,
             immediate: Immediate,
             absolute: Absolute,
+            absolute_label: AbsoluteLabel,
             addressed_literal: AddressedLiteral,
             addressed_label: AddressedLabel,
 
@@ -327,11 +328,75 @@ pub const CompilationContext = struct {
                     try writer.writeByte(@truncate(label_addr >> 8));
                 }
             };
+
+            pub const AbsoluteLabel = struct {
+                opcode: u8,
+                label: Node.Id,
+
+                pub fn maxSize(_: @This(), _: *BinaryOutput) u16 {
+                    return 3;
+                }
+
+                pub fn emit(
+                    self: @This(),
+                    ctx: *BinaryOutput,
+                    writer: *std.Io.Writer,
+                ) CompileError!void {
+                    const binary_output_label = ctx.findLabel(self.label) orelse {
+                        const label_node = try ctx.ctx.getNodeById(self.label);
+                        const label_source = try ctx.ctx.nodeSlice(self.label);
+                        try ctx.ctx.reportDiagnostic(.err, label_node, "label not found: {s}\nlabels:\n{f}", .{ label_source, formatRegisteredLabels(ctx) });
+                        return CompileError.LabelNotFound;
+                    };
+                    const label_addr = binary_output_label.label.max_addr;
+                    try writer.writeAll(&.{ self.opcode, @truncate(label_addr) });
+                    try writer.writeByte(@truncate(label_addr >> 8));
+                }
+            };
         };
 
+        fn formatRegisteredLabels(ctx: *BinaryOutput) struct {
+            ctx: *BinaryOutput,
+            pub fn format(
+                self: @This(),
+                writer: *std.Io.Writer,
+            ) std.Io.Writer.Error!void {
+                for (self.ctx.nodes.items) |node| {
+                    switch (node) {
+                        .label => |label| {
+                            const label_node = self.ctx.ctx.getNodeById(label.identifierId()) catch |err| {
+                                return writer.print("error getting label: {}", .{err});
+                            };
+                            const uri = (self.ctx.ctx.getNodeById(label_node.uri) catch |err| {
+                                return writer.print("error getting label: {}", .{err});
+                            }).type.source_file;
+                            const label_source = self.ctx.ctx.nodeSlice(label.identifierId()) catch |err| {
+                                return writer.print("error getting label: {}", .{err});
+                            };
+                            try writer.print("{s}:{f}: {s}", .{
+                                uri,
+                                label_node.range(),
+                                label_source,
+                            });
+                        },
+                        else => continue,
+                    }
+                }
+            }
+        } {
+            return .{ .ctx = ctx };
+        }
+
         pub const Label = struct {
-            node_id: Node.Id,
+            type: Type,
             max_addr: u16,
+
+            pub fn identifierId(self: @This()) Node.Id {
+                return switch (self.type) {
+                    .node_id => |node_id| node_id,
+                    .plus => |plus| plus,
+                };
+            }
 
             pub fn maxSize(_: @This(), _: *BinaryOutput) u16 {
                 return 0;
@@ -342,6 +407,11 @@ pub const CompilationContext = struct {
                 _: *BinaryOutput,
                 _: *std.Io.Writer,
             ) CompileError!void {}
+
+            pub const Type = union(enum) {
+                node_id: Node.Id,
+                plus: Node.Id,
+            };
         };
     };
 
@@ -425,6 +495,9 @@ pub const CompilerFunctions = struct {
     pub const compileEmit = w(CIF.compileEmit, "compileEmit");
     pub const compileScope = w(CIF.compileScope, "compileScope");
     pub const compileBinaryOp = w(CIF.compileBinaryOp, "compileBinaryOp");
+    pub const compileLabel = w(CIF.compileLabel, "compileLabel");
+    pub const compilePlus = w(CIF.compilePlus, "compilePlus");
+    pub const compilePlusLabel = w(CIF.compilePlusLabel, "compilePlusLabel");
     pub const matchInstruction = w(CIF.matchInstruction, "matchInstruction");
     pub const matchDeclaration = w(CIF.matchDeclaration, "matchDeclaration");
     pub const expectIdentifier = w(CIF.expectIdentifier, "expectIdentifier");
@@ -666,6 +739,7 @@ const CompilerInternalFunctions = struct {
 
         return switch (node.type) {
             .identifier => |s| (try CF.lookup(ctx, node, s)).lhs,
+            .plus => node_id,
             .binary_operation => |s| CF.evaluateBinaryOperationAsLabel(ctx, node, s),
             else => {
                 try ctx.reportDiagnostic(.err, node, "expected label, found: {t}", .{node.type});
@@ -715,18 +789,22 @@ const CompilerInternalFunctions = struct {
             //     } } });
             // },
             .lda_label => |s| {
-                const label_id = try CF.evaluateAsLabel(ctx, s.label);
-
                 try ctx.appendBinaryOutput(.{ .instruction = .{ .addressed_label = .{
                     .zero_opcode = @TypeOf(s).zero_opcode,
                     .absolute_opcode = @TypeOf(s).absolute_opcode,
-                    .label = label_id,
+                    .label = try CF.evaluateAsLabel(ctx, s.label),
                 } } });
             },
-            .jmp_absolute => |s| {
+            .jmp_literal => |s| {
                 try ctx.appendBinaryOutput(.{ .instruction = .{ .absolute = .{
                     .opcode = @TypeOf(s).opcode,
                     .addr = try s.addr.evaluate(ctx),
+                } } });
+            },
+            .jmp_label => |s| {
+                try ctx.appendBinaryOutput(.{ .instruction = .{ .absolute_label = .{
+                    .opcode = @TypeOf(s).opcode,
+                    .label = try CF.evaluateAsLabel(ctx, s.label),
                 } } });
             },
         }
@@ -777,9 +855,15 @@ const CompilerInternalFunctions = struct {
 
     fn compileEmit(
         ctx: *CompilationContext,
-        _: Node,
+        node: Node,
         emit: Node.Emit,
     ) CompileError!CompilationResult {
+        _, const identifier = try CF.expectIdentifier(ctx, emit.node);
+        const label_id = (try CF.lookup(ctx, node, identifier)).lhs;
+        try ctx.appendBinaryOutput(.{ .label = .{
+            .type = .{ .node_id = label_id },
+            .max_addr = try ctx.binaryOutputCursor(),
+        } });
         return compile(ctx, emit.node);
     }
 
@@ -801,13 +885,45 @@ const CompilerInternalFunctions = struct {
         } else if (try CF.matchDeclaration(ctx, node, binary_op)) |decl| {
             const label_id = (try CF.lookup(ctx, node, decl.identifier)).lhs;
             try ctx.appendBinaryOutput(.{ .label = .{
-                .node_id = label_id,
+                .type = .{ .node_id = label_id },
                 .max_addr = try ctx.binaryOutputCursor(),
             } });
             return compile(ctx, decl.value);
         } else {
             return CompileError.NotYetImplemented;
         }
+    }
+
+    fn compileLabel(
+        ctx: *CompilationContext,
+        _: Node,
+        label: Node.Label,
+    ) CompileError!CompilationResult {
+        try ctx.appendBinaryOutput(.{ .label = .{
+            .type = .{ .node_id = label.identifier },
+            .max_addr = try ctx.binaryOutputCursor(),
+        } });
+        return .empty;
+    }
+
+    fn compilePlus(
+        _: *CompilationContext,
+        _: Node,
+        _: Node.Plus,
+    ) CompileError!CompilationResult {
+        return .empty;
+    }
+
+    fn compilePlusLabel(
+        ctx: *CompilationContext,
+        _: Node,
+        plus_label: Node.PlusLabel,
+    ) CompileError!CompilationResult {
+        try ctx.appendBinaryOutput(.{ .label = .{
+            .type = .{ .plus = plus_label },
+            .max_addr = try ctx.binaryOutputCursor(),
+        } });
+        return .empty;
     }
 
     fn matchInstruction(
@@ -846,7 +962,26 @@ const CompilerInternalFunctions = struct {
             };
         } else if (std.mem.eql(u8, identifier, "pc")) {
             return switch (binary_op.op) {
-                .assign => .{ .jmp_absolute = .{ .addr = .{ .literal = try CF.evaluateAsU16(ctx, binary_op.rhs) } } },
+                .assign => {
+                    const rhs_node = try ctx.getNodeById(binary_op.rhs);
+                    return switch (rhs_node.type) {
+                        .expr_u16 => .{ .jmp_literal = .{
+                            .addr = .{ .literal = try CF.evaluateAsU16(ctx, binary_op.rhs) },
+                        } },
+                        .identifier, .binary_operation, .plus => .{ .jmp_label = .{
+                            .label = rhs_node.id,
+                        } },
+                        else => {
+                            try ctx.reportDiagnostic(
+                                .err,
+                                node,
+                                "expected u16 or identifier, found: {t}",
+                                .{rhs_node.type},
+                            );
+                            return CompileError.InvalidInstruction;
+                        },
+                    };
+                },
                 else => {
                     try ctx.reportDiagnostic(.err, node, "invalid instruction", .{});
                     return CompileError.InvalidInstruction;
@@ -949,14 +1084,16 @@ pub fn precompile(
         .binary_operation => |binary_op| precompileBinaryOp(ctx, node, binary_op),
         .scope => |scope| precompileScope(ctx, node, scope),
         .emit => |emit| precompileEmit(ctx, node, emit),
+        .label => |label| precompileLabel(ctx, node, label),
         .instruction,
         .identifier,
-        .label,
         .expr_u8,
         .expr_u16,
         .string,
         .declaration,
         .source_file,
+        .plus,
+        .plus_label,
         => .empty,
     };
 }
@@ -1052,6 +1189,29 @@ pub fn precompileEmit(
     return .empty;
 }
 
+pub fn precompileLabel(
+    ctx: *CompilationContext,
+    node: Node,
+    label: Node.Label,
+) CompileError!CompilationResult {
+    const identifier = try ctx.tryExpectIdentifier(label.identifier) orelse return .empty;
+    _, const scope = try CompilerFunctions.expectScope(ctx, node.scope);
+
+    try scope.map.put(ctx.allocator, identifier, .{
+        .lhs = label.identifier,
+        .rhs = node.id,
+    });
+
+    if (scope.labels.contains(identifier)) {
+        try ctx.reportDiagnostic(.err, node, "duplicate emit of identifier \"{s}\"", .{identifier});
+        return CompileError.DuplicateBinding;
+    }
+
+    try scope.labels.put(ctx.allocator, identifier, {});
+
+    return .empty;
+}
+
 pub fn compile(
     ctx: *CompilationContext,
     node_id: Node.Id,
@@ -1069,7 +1229,10 @@ pub fn compile(
         .emit => |emit| CF.compileEmit(ctx, node, emit),
         .scope => |scope| CF.compileScope(ctx, node, scope),
         .binary_operation => |binary_op| CF.compileBinaryOp(ctx, node, binary_op),
-        .label, .declaration => {
+        .label => |label| CF.compileLabel(ctx, node, label),
+        .plus => |plus| CF.compilePlus(ctx, node, plus),
+        .plus_label => |plus_label| CF.compilePlusLabel(ctx, node, plus_label),
+        .declaration => {
             try ctx.reportDiagnostic(.err, node, "node type {t} not yet implemented", .{node.type});
             return CompileError.NotYetImplemented;
         },
@@ -1094,6 +1257,9 @@ const crumb_labels = .{
     .compileEmit = "evaluating an emit in",
     .compileScope = "evaluating a scope in",
     .compileBinaryOp = "evaluating a binary operation in",
+    .compileLabel = "evaluating a label declaration in",
+    .compilePlus = "evaluating an anonymous label in",
+    .compilePlusLabel = "evaluating an anonymous label declaration in",
     .matchInstruction = "matching instruction on",
     .matchDeclaration = "matching declaration on",
     .evaluateAsU8 = "evaluating as a u8 in",

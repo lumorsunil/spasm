@@ -99,6 +99,9 @@ fn printNode(ctx: PrintAST) Error!void {
         .expr_u16 => |expr_u16| printNodeExprU16(ctx, expr_u16),
         .identifier => |ident| printNodeIdentifier(ctx, ident),
         .string => |string| printNodeString(ctx, string),
+        .label => |label| printNodeLabel(ctx, label),
+        .plus => |plus| printNodePlus(ctx, plus),
+        .plus_label => |plus_label| printNodePlusLabel(ctx, plus_label),
         .instruction => |instr| printNodeInstruction(ctx, instr),
         .emit => |emit| printNodeEmit(ctx, emit),
         else => {
@@ -168,6 +171,19 @@ fn printNodeString(ctx: PrintAST, string: []const u8) Error!void {
     try ctx.printColored("\"{s}\"", .{string}, colors.string);
 }
 
+fn printNodeLabel(ctx: PrintAST, label: Node.Label) Error!void {
+    try printNode(ctx.forNodeId(label.identifier));
+    try ctx.writer.writeByte(':');
+}
+
+fn printNodePlus(ctx: PrintAST, _: Node.Plus) Error!void {
+    try ctx.writer.writeByte('+');
+}
+
+fn printNodePlusLabel(ctx: PrintAST, _: Node.PlusLabel) Error!void {
+    try ctx.writer.writeAll("+:");
+}
+
 fn printNodeInstruction(ctx: PrintAST, instr: Node.Instruction) Error!void {
     switch (instr) {
         .lda_immediate => |s| {
@@ -185,10 +201,15 @@ fn printNodeInstruction(ctx: PrintAST, instr: Node.Instruction) Error!void {
         //     try ctx.writer.writeAll(" = ");
         //     try printNodeExprU8(ctx, s.value);
         // },
-        .jmp_absolute => |s| {
+        .jmp_literal => |s| {
             try ctx.printColored("pc", .{}, colors.keyword);
             try ctx.writer.writeAll(" = ");
             try printNodeExprU16(ctx, s.addr);
+        },
+        .jmp_label => |s| {
+            try ctx.printColored("pc", .{}, colors.keyword);
+            try ctx.writer.writeAll(" = ");
+            try printNode(ctx.forNodeId(s.label));
         },
     }
 }
